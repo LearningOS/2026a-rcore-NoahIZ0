@@ -21,5 +21,9 @@ pub const TRAP_CONTEXT_BASE: usize = TRAMPOLINE - PAGE_SIZE;
 pub const CLOCK_FREQ: usize = 12500000;
 /// the physical memory end
 pub const MEMORY_END: usize = 0x88000000;
+/// Large stride used by the stride scheduler
+pub const BIG_STRIDE: usize = 1 << 20;
+/// Initial priority of a process
+pub const INIT_PRIORITY: usize = 16;
 /// The base address of control registers in Virtio_Block device
 pub const MMIO: &[(usize, usize)] = &[(0x10001000, 0x1000)];
