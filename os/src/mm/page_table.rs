@@ -1,6 +1,7 @@
 //! Implementation of [`PageTableEntry`] and [`PageTable`].
 
 use super::{frame_alloc, FrameTracker, PhysPageNum, StepByOne, VirtAddr, VirtPageNum};
+use crate::config::PAGE_SIZE;
 use alloc::vec;
 use alloc::vec::Vec;
 use bitflags::*;
@@ -178,4 +179,43 @@ pub fn translated_byte_buffer(token: usize, ptr: *const u8, len: usize) -> Vec<&
         start = end_va.into();
     }
     v
+}
+
+/// Translate a user buffer into physical slices, checking page permissions.
+/// `write` selects write permission when true and read permission when false.
+pub fn translated_user_buffer(
+    token: usize,
+    ptr: *const u8,
+    len: usize,
+    write: bool,
+) -> Option<Vec<&'static mut [u8]>> {
+    let start = ptr as usize;
+    let end = start.checked_add(len)?;
+    if len == 0 {
+        return Some(Vec::new());
+    }
+    let page_table = PageTable::from_token(token);
+    let mut buffers = Vec::new();
+    let mut current = start;
+    while current < end {
+        let va = VirtAddr::from(current);
+        let pte = page_table.translate(va.floor())?;
+        if !pte.is_valid() || (pte.flags() & PTEFlags::U) == PTEFlags::empty() {
+            return None;
+        }
+        if write {
+            if !pte.writable() {
+                return None;
+            }
+        } else if !pte.readable() {
+            return None;
+        }
+        let page_start = current & !(PAGE_SIZE - 1);
+        let chunk_end = end.min(page_start + PAGE_SIZE);
+        let offset = current - page_start;
+        let chunk_len = chunk_end - current;
+        buffers.push(&mut pte.ppn().get_bytes_array()[offset..offset + chunk_len]);
+        current = chunk_end;
+    }
+    Some(buffers)
 }
