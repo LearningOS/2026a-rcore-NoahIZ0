@@ -17,6 +17,7 @@ mod task;
 use crate::config::MAX_APP_NUM;
 use crate::loader::{get_num_app, init_app_cx};
 use crate::sync::UPSafeCell;
+use core::sync::atomic::{AtomicUsize, Ordering};
 use lazy_static::*;
 use switch::__switch;
 pub use task::{TaskControlBlock, TaskStatus};
@@ -46,6 +47,14 @@ pub struct TaskManagerInner {
     /// id of current `Running` task
     current_task: usize,
 }
+
+/// Number of syscall ids tracked per task.
+const SYSCALL_TRACE_IDS: usize = 512;
+const ZERO_SYSCALL_COUNT: AtomicUsize = AtomicUsize::new(0);
+/// Per-task syscall counters. Kept out of TaskControlBlock so that the large
+/// array is not built on the boot stack when TASK_MANAGER is initialized.
+static SYSCALL_COUNTS: [AtomicUsize; SYSCALL_TRACE_IDS * MAX_APP_NUM] =
+    [ZERO_SYSCALL_COUNT; SYSCALL_TRACE_IDS * MAX_APP_NUM];
 
 lazy_static! {
     /// Global variable: TASK_MANAGER
@@ -115,6 +124,27 @@ impl TaskManager {
             .find(|id| inner.tasks[*id].task_status == TaskStatus::Ready)
     }
 
+    /// Increment the syscall counter for the current task.
+    fn add_syscall_count(&self, syscall_id: usize) {
+        let inner = self.inner.exclusive_access();
+        let current = inner.current_task;
+        if syscall_id < SYSCALL_TRACE_IDS {
+            SYSCALL_COUNTS[current * SYSCALL_TRACE_IDS + syscall_id]
+                .fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Get the syscall counter for the current task.
+    fn get_syscall_count(&self, syscall_id: usize) -> usize {
+        let inner = self.inner.exclusive_access();
+        let current = inner.current_task;
+        if syscall_id < SYSCALL_TRACE_IDS {
+            SYSCALL_COUNTS[current * SYSCALL_TRACE_IDS + syscall_id].load(Ordering::Relaxed)
+        } else {
+            0
+        }
+    }
+
     /// Switch current `Running` task to the task we have found,
     /// or there is no `Ready` task and we can exit with all applications completed
     fn run_next_task(&self) {
@@ -168,4 +198,14 @@ pub fn suspend_current_and_run_next() {
 pub fn exit_current_and_run_next() {
     mark_current_exited();
     run_next_task();
+}
+
+/// Increment the syscall counter of the current task.
+pub fn add_syscall_count(syscall_id: usize) {
+    TASK_MANAGER.add_syscall_count(syscall_id);
+}
+
+/// Get the syscall counter of the current task.
+pub fn get_syscall_count(syscall_id: usize) -> usize {
+    TASK_MANAGER.get_syscall_count(syscall_id)
 }
