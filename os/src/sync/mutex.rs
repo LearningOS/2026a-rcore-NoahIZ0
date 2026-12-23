@@ -12,11 +12,16 @@ pub trait Mutex: Sync + Send {
     fn lock(&self);
     /// Unlock the mutex
     fn unlock(&self);
+    /// Get the task id of the current owner, if any
+    fn owner(&self) -> Option<usize> {
+        None
+    }
 }
 
 /// Spinlock Mutex struct
 pub struct MutexSpin {
     locked: UPSafeCell<bool>,
+    owner: UPSafeCell<Option<usize>>,
 }
 
 impl MutexSpin {
@@ -24,14 +29,26 @@ impl MutexSpin {
     pub fn new() -> Self {
         Self {
             locked: unsafe { UPSafeCell::new(false) },
+            owner: unsafe { UPSafeCell::new(None) },
         }
     }
+}
+
+fn current_tid() -> usize {
+    current_task()
+        .unwrap()
+        .inner_exclusive_access()
+        .res
+        .as_ref()
+        .unwrap()
+        .tid
 }
 
 impl Mutex for MutexSpin {
     /// Lock the spinlock mutex
     fn lock(&self) {
         trace!("kernel: MutexSpin::lock");
+        let tid = current_tid();
         loop {
             let mut locked = self.locked.exclusive_access();
             if *locked {
@@ -40,6 +57,8 @@ impl Mutex for MutexSpin {
                 continue;
             } else {
                 *locked = true;
+                drop(locked);
+                *self.owner.exclusive_access() = Some(tid);
                 return;
             }
         }
@@ -47,8 +66,12 @@ impl Mutex for MutexSpin {
 
     fn unlock(&self) {
         trace!("kernel: MutexSpin::unlock");
-        let mut locked = self.locked.exclusive_access();
-        *locked = false;
+        *self.owner.exclusive_access() = None;
+        *self.locked.exclusive_access() = false;
+    }
+
+    fn owner(&self) -> Option<usize> {
+        *self.owner.exclusive_access()
     }
 }
 
@@ -59,6 +82,7 @@ pub struct MutexBlocking {
 
 pub struct MutexBlockingInner {
     locked: bool,
+    owner: Option<usize>,
     wait_queue: VecDeque<Arc<TaskControlBlock>>,
 }
 
@@ -70,6 +94,7 @@ impl MutexBlocking {
             inner: unsafe {
                 UPSafeCell::new(MutexBlockingInner {
                     locked: false,
+                    owner: None,
                     wait_queue: VecDeque::new(),
                 })
             },
@@ -81,13 +106,17 @@ impl Mutex for MutexBlocking {
     /// lock the blocking mutex
     fn lock(&self) {
         trace!("kernel: MutexBlocking::lock");
+        let tid = current_tid();
         let mut mutex_inner = self.inner.exclusive_access();
         if mutex_inner.locked {
             mutex_inner.wait_queue.push_back(current_task().unwrap());
             drop(mutex_inner);
             block_current_and_run_next();
+            let mut mutex_inner = self.inner.exclusive_access();
+            mutex_inner.owner = Some(tid);
         } else {
             mutex_inner.locked = true;
+            mutex_inner.owner = Some(tid);
         }
     }
 
@@ -97,9 +126,15 @@ impl Mutex for MutexBlocking {
         let mut mutex_inner = self.inner.exclusive_access();
         assert!(mutex_inner.locked);
         if let Some(waking_task) = mutex_inner.wait_queue.pop_front() {
+            mutex_inner.owner = None;
             wakeup_task(waking_task);
         } else {
             mutex_inner.locked = false;
+            mutex_inner.owner = None;
         }
+    }
+
+    fn owner(&self) -> Option<usize> {
+        self.inner.exclusive_access().owner
     }
 }

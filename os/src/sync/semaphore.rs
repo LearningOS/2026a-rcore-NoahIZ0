@@ -2,7 +2,10 @@
 
 use crate::sync::UPSafeCell;
 use crate::task::{block_current_and_run_next, current_task, wakeup_task, TaskControlBlock};
-use alloc::{collections::VecDeque, sync::Arc};
+use alloc::{
+    collections::{BTreeMap, VecDeque},
+    sync::Arc,
+};
 
 /// semaphore structure
 pub struct Semaphore {
@@ -13,6 +16,8 @@ pub struct Semaphore {
 pub struct SemaphoreInner {
     pub count: isize,
     pub wait_queue: VecDeque<Arc<TaskControlBlock>>,
+    /// Resources currently held by each thread
+    pub allocations: BTreeMap<usize, usize>,
 }
 
 impl Semaphore {
@@ -24,16 +29,22 @@ impl Semaphore {
                 UPSafeCell::new(SemaphoreInner {
                     count: res_count as isize,
                     wait_queue: VecDeque::new(),
+                    allocations: BTreeMap::new(),
                 })
             },
         }
     }
 
     /// up operation of semaphore
-    pub fn up(&self) {
+    pub fn up(&self, tid: usize) {
         trace!("kernel: Semaphore::up");
         let mut inner = self.inner.exclusive_access();
         inner.count += 1;
+        if let Some(held) = inner.allocations.get_mut(&tid) {
+            if *held > 0 {
+                *held -= 1;
+            }
+        }
         if inner.count <= 0 {
             if let Some(task) = inner.wait_queue.pop_front() {
                 wakeup_task(task);
@@ -42,7 +53,7 @@ impl Semaphore {
     }
 
     /// down operation of semaphore
-    pub fn down(&self) {
+    pub fn down(&self, tid: usize) {
         trace!("kernel: Semaphore::down");
         let mut inner = self.inner.exclusive_access();
         inner.count -= 1;
@@ -50,6 +61,8 @@ impl Semaphore {
             inner.wait_queue.push_back(current_task().unwrap());
             drop(inner);
             block_current_and_run_next();
+            inner = self.inner.exclusive_access();
         }
+        *inner.allocations.entry(tid).or_insert(0) += 1;
     }
 }
